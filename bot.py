@@ -768,14 +768,6 @@ def welcome_markup(user_id):
     share_url = f"https://t.me/share/url?url=https://t.me/{BOT_USERNAME}?start={user_id}"
     # Keep all welcome actions inline and apply Telegram-supported button styles.
     markup.add(InlineKeyboardButton("🔗 Share", url=share_url, style="success"))
-    # User Mini App is available to regular users; owner controls remain separately gated.
-    user_app_url = resolve_user_webapp_url()
-    if user_app_url:
-        markup.add(InlineKeyboardButton(
-            "📱 Open Blue Bot",
-            web_app=telebot.types.WebAppInfo(url=user_app_url),
-            style="primary",
-        ))
     # Direct Mini App entry for owners; regular users retain the existing owner-only gate.
     if user_id in OWNER_IDS:
         webapp_url = resolve_admin_webapp_url()
