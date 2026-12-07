@@ -28,6 +28,9 @@ if not _owner_ids_env:
 OWNER_IDS = {int(x.strip()) for x in _owner_ids_env.split(",") if x.strip()}
 if not OWNER_IDS:
     raise RuntimeError("OWNER_IDS contains no valid IDs.")
+_admin_ids_env = os.environ.get("ADMIN_IDS", "")
+ADMIN_IDS = {int(x.strip()) for x in _admin_ids_env.split(",") if x.strip().isdigit()}
+VIDEO_LIBRARY_PAGE_SIZE = 20
 # ─── MONGODB SETUP ────────────────────────────────────────────────────────────
 # Bound MongoDB connection establishment so unavailable database infrastructure
 # cannot indefinitely delay application startup.
@@ -129,10 +132,15 @@ def remove_accepted_user(user_id: int):
     )
 
 def is_user_accepted(user_id: int) -> bool:
+    """Return whether the user may post media to the private admin group."""
     if user_id in OWNER_IDS:
         return True
-    ids = get_accepted_user_ids()
-    return user_id in ids
+    return user_id in get_accepted_user_ids()
+
+
+def can_view_private_videos(user_id: int) -> bool:
+    """View permission includes owners, configured admins, and accepted users."""
+    return user_id in OWNER_IDS or user_id in ADMIN_IDS or user_id in get_accepted_user_ids()
 
 def get_total_z_videos():
     counter = settings.find_one({"_id": "z_video_counter"})
@@ -632,13 +640,71 @@ def get_total_videos():
     return counter["count"] if counter else 0
 
 def main_menu_keyboard(user_id=None):
-    # The welcome actions live on the inline keyboard. Keep only the owner-only
-    # control shortcut on the persistent reply keyboard; regular users need none.
+    """Persistent video-library buttons; private library is permission-gated."""
+    markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    markup.add(KeyboardButton("Watch Videos", style="primary"))
+    if user_id is not None and can_view_private_videos(user_id):
+        markup.add(KeyboardButton("Private Videos", style="success"))
     if user_id in OWNER_IDS:
-        markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=1)
         markup.add(KeyboardButton("⚙️ Control Panel", style="success"))
-        return markup
-    return telebot.types.ReplyKeyboardRemove()
+    return markup
+
+
+def get_video_library_ids(library: str):
+    prefix = "z" if library == "private" else "v"
+    pattern = f"^{prefix}[0-9]+$"
+    docs = videos.find(
+        {"_id": {"$regex": pattern}, "type": {"$ne": "photo_only"}},
+        {"_id": 1},
+    )
+    # Sort by numeric suffix so v2 appears before v10.
+    return sorted(
+        (doc["_id"] for doc in docs),
+        key=lambda value: int(value[1:]),
+    )
+
+
+def video_library_keyboard(library: str, page: int, ids: list):
+    markup = InlineKeyboardMarkup(row_width=2)
+    start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
+    page_ids = ids[start:start + VIDEO_LIBRARY_PAGE_SIZE]
+    video_buttons = [
+        InlineKeyboardButton(video_id, callback_data=f"vopen:{video_id}", style="primary")
+        for video_id in page_ids
+    ]
+    if video_buttons:
+        markup.add(*video_buttons)
+    total_pages = max(1, (len(ids) + VIDEO_LIBRARY_PAGE_SIZE - 1) // VIDEO_LIBRARY_PAGE_SIZE)
+    nav = []
+    if page > 1:
+        nav.append(InlineKeyboardButton("‹ Previous", callback_data=f"vlib:{library}:{page - 1}"))
+    nav.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="noop"))
+    if page < total_pages:
+        nav.append(InlineKeyboardButton("Next ›", callback_data=f"vlib:{library}:{page + 1}"))
+    markup.row(*nav)
+    return markup
+
+
+def send_video_library(chat_id: int, user_id: int, library: str, page: int = 1):
+    if library == "private" and not can_view_private_videos(user_id):
+        bot.send_message(chat_id, "You do not have permission to view private videos.")
+        return
+    ids = get_video_library_ids(library)
+    total_pages = max(1, (len(ids) + VIDEO_LIBRARY_PAGE_SIZE - 1) // VIDEO_LIBRARY_PAGE_SIZE)
+    page = max(1, min(int(page), total_pages))
+    if not ids:
+        label = "Private" if library == "private" else "Public"
+        bot.send_message(chat_id, f"No {label.lower()} videos are available right now.")
+        return
+    start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
+    end = min(start + VIDEO_LIBRARY_PAGE_SIZE, len(ids))
+    label = "Private Videos" if library == "private" else "Videos"
+    bot.send_message(
+        chat_id,
+        f"<b>{label}</b>\nChoose a video ID to watch.\n\nShowing {start + 1}–{end} of {len(ids)} videos.",
+        parse_mode="HTML",
+        reply_markup=video_library_keyboard(library, page, ids),
+    )
 
 def owner_panel_keyboard():
     markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
@@ -2474,7 +2540,7 @@ def handle_group_z_video_search(message):
         return
 
     # Only owner + accepted users can search z-videos
-    if not is_user_accepted(user_id):
+    if not can_view_private_videos(user_id):
         bot.send_message(
             message.chat.id,
             "🔒 You do not have permission to view these videos.",
@@ -2614,6 +2680,20 @@ def handle_text(message):
                 reply_markup=gender_selection_markup()
             )
             return
+
+    # ── Video library reply-keyboard actions ───────────────────────────────────
+    if text == "Watch Videos":
+        users.update_one({"_id": user_id}, {"$set": {"state": "normal"}})
+        send_video_library(message.chat.id, user_id, "public", 1)
+        return
+
+    if text == "Private Videos":
+        if not can_view_private_videos(user_id):
+            bot.send_message(message.chat.id, "You do not have permission to view private videos.")
+            return
+        users.update_one({"_id": user_id}, {"$set": {"state": "normal"}})
+        send_video_library(message.chat.id, user_id, "private", 1)
+        return
 
     # ── ❌ Cancel / ⬅️ Back — exits any active state back to main menu ─────────
     if text in ("❌ Cancel", "⬅️ Back"):
@@ -2911,9 +2991,9 @@ def handle_text(message):
 
         return
 
-    # ── Private video search (zN pattern) — owner + accepted users only ─────────
+    # ── Private video search (zN pattern) — owner, admins + accepted users ────
     if re.fullmatch(r"z\d+", text, re.IGNORECASE):
-        if not is_user_accepted(user_id):
+        if not can_view_private_videos(user_id):
             bot.send_message(
                 message.chat.id,
                 "🔒 You do not have permission to view these videos."
@@ -3062,6 +3142,67 @@ def handle_text(message):
 
     # ── Fallback: show welcome ─────────────────────────────────────────────────
     send_welcome(message.chat.id, user_id)
+
+
+# ─── Paginated video-library callbacks ────────────────────────────────────────
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("vlib:"))
+def cb_video_library_page(call):
+    user_id = call.from_user.id
+    if not call.message or call.message.chat.type != "private":
+        bot.answer_callback_query(call.id, "Open the video library in a private chat.", show_alert=True)
+        return
+    try:
+        _, library, raw_page = call.data.split(":", 2)
+        page = int(raw_page)
+    except (ValueError, TypeError):
+        bot.answer_callback_query(call.id, "Invalid page.", show_alert=True)
+        return
+    if library not in ("public", "private") or page < 1:
+        bot.answer_callback_query(call.id, "Invalid page.", show_alert=True)
+        return
+    if library == "private" and not can_view_private_videos(user_id):
+        bot.answer_callback_query(call.id, "Private video access is not enabled for your account.", show_alert=True)
+        return
+    bot.answer_callback_query(call.id)
+    ids = get_video_library_ids(library)
+    total_pages = max(1, (len(ids) + VIDEO_LIBRARY_PAGE_SIZE - 1) // VIDEO_LIBRARY_PAGE_SIZE)
+    page = min(page, total_pages)
+    if not ids:
+        bot.edit_message_text("No videos are available right now.", call.message.chat.id, call.message.message_id)
+        return
+    start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
+    end = min(start + VIDEO_LIBRARY_PAGE_SIZE, len(ids))
+    label = "Private Videos" if library == "private" else "Videos"
+    bot.edit_message_text(
+        f"<b>{label}</b>\nChoose a video ID to watch.\n\nShowing {start + 1}–{end} of {len(ids)} videos.",
+        call.message.chat.id,
+        call.message.message_id,
+        parse_mode="HTML",
+        reply_markup=video_library_keyboard(library, page, ids),
+    )
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("vopen:"))
+def cb_open_library_video(call):
+    user_id = call.from_user.id
+    if not call.message or call.message.chat.type != "private":
+        bot.answer_callback_query(call.id, "Open videos in a private chat.", show_alert=True)
+        return
+    video_id = call.data.split(":", 1)[1].strip().lower()
+    if re.fullmatch(r"z[0-9]+", video_id):
+        if not can_view_private_videos(user_id):
+            bot.answer_callback_query(call.id, "Private video access is not enabled for your account.", show_alert=True)
+            return
+    elif not re.fullmatch(r"v[0-9]+", video_id):
+        bot.answer_callback_query(call.id, "Invalid video ID.", show_alert=True)
+        return
+    if not videos.find_one({"_id": video_id}, {"_id": 1}):
+        bot.answer_callback_query(call.id, "This video is no longer available.", show_alert=True)
+        return
+    bot.answer_callback_query(call.id, "Opening video…")
+    # Reuse the existing private-chat ID handler, which repeats all access and account checks.
+    handle_text(SimpleNamespace(text=video_id, from_user=call.from_user, chat=call.message.chat))
 
 
 # ─── RATING CALLBACKS ─────────────────────────────────────────────────────────
