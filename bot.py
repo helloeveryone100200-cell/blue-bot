@@ -957,7 +957,7 @@ def broadcast_new_content(vid_id: str):
 def get_top_videos_keyboard(n: int = 10):
     """Show the most-liked public videos as compact, selectable Reply Keyboard buttons."""
     top = list(videos.find(
-        {"_id": {"$regex": r"^v\\d+$"}, "likes": {"$gt": 0}},
+        {"_id": {"$regex": r"^v\d+$"}, "likes": {"$gt": 0}},
         {"_id": 1, "likes": 1, "views": 1}
     ).sort([("likes", -1), ("views", -1), ("_id", 1)]).limit(max(1, min(n, 10))))
 
