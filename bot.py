@@ -3166,7 +3166,7 @@ def cb_video_library_page(call):
     end = min(start + VIDEO_LIBRARY_PAGE_SIZE, len(ids))
     label = "Private Videos" if library == "private" else "Videos"
     bot.edit_message_text(
-        f"<b>{label}</b>\\nChoose a video ID to watch.\\n\\nShowing {start + 1}–{end} of {len(ids)} videos.",
+        f"<b>{label}</b>\nChoose a video ID to watch.\n\nShowing {start + 1}–{end} of {len(ids)} videos.",
         call.message.chat.id,
         call.message.message_id,
         parse_mode="HTML",
