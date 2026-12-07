@@ -665,23 +665,26 @@ def get_video_library_ids(library: str):
 
 
 def video_library_keyboard(library: str, page: int, ids: list):
-    markup = InlineKeyboardMarkup(row_width=2)
+    """Build the video ID selector with Telegram Reply Keyboard buttons, not inline buttons."""
+    markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
     page_ids = ids[start:start + VIDEO_LIBRARY_PAGE_SIZE]
-    video_buttons = [
-        InlineKeyboardButton(video_id, callback_data=f"vopen:{video_id}", style="primary")
-        for video_id in page_ids
-    ]
-    if video_buttons:
-        markup.add(*video_buttons)
+    for index in range(0, len(page_ids), 2):
+        row = [
+            KeyboardButton(video_id, style="primary")
+            for video_id in page_ids[index:index + 2]
+        ]
+        markup.row(*row)
+
     total_pages = max(1, (len(ids) + VIDEO_LIBRARY_PAGE_SIZE - 1) // VIDEO_LIBRARY_PAGE_SIZE)
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton("‹ Previous", callback_data=f"vlib:{library}:{page - 1}"))
-    nav.append(InlineKeyboardButton(f"{page}/{total_pages}", callback_data="noop"))
+        nav.append(KeyboardButton("◀ Previous Page", style="primary"))
     if page < total_pages:
-        nav.append(InlineKeyboardButton("Next ›", callback_data=f"vlib:{library}:{page + 1}"))
-    markup.row(*nav)
+        nav.append(KeyboardButton("Next Page ▶", style="primary"))
+    if nav:
+        markup.row(*nav)
+    markup.add(KeyboardButton("⬅️ Main Menu", style="primary"))
     return markup
 
 
@@ -699,6 +702,10 @@ def send_video_library(chat_id: int, user_id: int, library: str, page: int = 1):
     start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
     end = min(start + VIDEO_LIBRARY_PAGE_SIZE, len(ids))
     label = "Private Videos" if library == "private" else "Videos"
+    users.update_one(
+        {"_id": user_id},
+        {"$set": {"video_library_context": {"library": library, "page": page}}},
+    )
     bot.send_message(
         chat_id,
         f"<b>{label}</b>\nChoose a video ID to watch.\n\nShowing {start + 1}–{end} of {len(ids)} videos.",
@@ -2693,6 +2700,31 @@ def handle_text(message):
             return
         users.update_one({"_id": user_id}, {"$set": {"state": "normal"}})
         send_video_library(message.chat.id, user_id, "private", 1)
+        return
+
+    if text in ("◀ Previous Page", "Next Page ▶"):
+        context_doc = users.find_one({"_id": user_id}, {"video_library_context": 1}) or {}
+        context = context_doc.get("video_library_context") or {}
+        library = context.get("library", "public")
+        page = int(context.get("page", 1) or 1)
+        if library == "private" and not can_view_private_videos(user_id):
+            bot.send_message(message.chat.id, "Private video access is not enabled for your account.")
+            return
+        send_video_library(
+            message.chat.id,
+            user_id,
+            library,
+            page - 1 if text == "◀ Previous Page" else page + 1,
+        )
+        return
+
+    if text == "⬅️ Main Menu":
+        users.update_one({"_id": user_id}, {"$set": {"state": "normal"}, "$unset": {"video_library_context": ""}})
+        bot.send_message(
+            message.chat.id,
+            "Main menu",
+            reply_markup=main_menu_keyboard(user_id),
+        )
         return
 
     # ── ❌ Cancel / ⬅️ Back — exits any active state back to main menu ─────────
