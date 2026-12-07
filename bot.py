@@ -955,23 +955,26 @@ def broadcast_new_content(vid_id: str):
 # ─── TOP VIDEOS REPLY KEYBOARD ────────────────────────────────────────────────
 
 def get_top_videos_keyboard(n: int = 10):
-    """Show the most-liked public videos as selectable Reply Keyboard buttons."""
+    """Show the most-liked public videos as compact, selectable Reply Keyboard buttons."""
     top = list(videos.find(
-        {"_id": {"$regex": r"^v\d+$"}, "likes": {"$gt": 0}},
+        {"_id": {"$regex": r"^v\\d+$"}, "likes": {"$gt": 0}},
         {"_id": 1, "likes": 1, "views": 1}
     ).sort([("likes", -1), ("views", -1), ("_id", 1)]).limit(max(1, min(n, 10))))
+
     markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     medals = ["🥇", "🥈", "🥉"] + ["🏅"] * 7
     for index in range(0, len(top), 2):
         row = []
-        for offset, video in enumerate(top[index:index + 2], start=index):
+        for rank, video in enumerate(top[index:index + 2], start=index):
             video_id = str(video.get("_id", "")).lower()
             likes = max(0, int(video.get("likes", 0) or 0))
+            views = max(0, int(video.get("views", 0) or 0))
             row.append(KeyboardButton(
-                f"{medals[offset]} {video_id} · {likes} likes",
+                f"{medals[rank]} {video_id} · 👍{likes:,} · 👁{views:,}",
                 style="primary",
             ))
         markup.row(*row)
+
     markup.add(KeyboardButton("⬅️ Main Menu", style="primary"))
     return top, markup
 
@@ -981,22 +984,15 @@ def send_top_videos(chat_id: int):
     if not top:
         bot.send_message(
             chat_id,
-            "<b>Top Videos</b>\n\nNo rated videos yet. Videos will appear here after receiving likes.",
-            parse_mode="HTML",
+            "🏆 Top Videos\nNo rated videos yet.",
             reply_markup=markup,
         )
         return
-    medals = ["🥇", "🥈", "🥉"] + ["🏅"] * 7
-    lines = [
-        f"{medals[i]} <b>{h(video['_id'])}</b> — <b>{max(0, int(video.get('likes', 0) or 0))}</b> likes"
-        for i, video in enumerate(top)
-    ]
+
+    # Keep the chat clean: the ranked list and all stats are displayed on the buttons.
     bot.send_message(
         chat_id,
-        "<b>🏆 Top Videos</b>\n"
-        "<i>Most liked videos · Select a button below to watch</i>\n\n"
-        + "\n".join(lines),
-        parse_mode="HTML",
+        "🏆 Top Videos",
         reply_markup=markup,
     )
 
@@ -2976,7 +2972,7 @@ def handle_text(message):
         return
 
     # ── Video search (vN pattern) ─────────────────────────────────────────────
-    top_button_match = re.fullmatch(r"(?:🥇|🥈|🥉|🏅)\s+(v\d+)\s+·\s+\d+\s+likes", text, re.IGNORECASE)
+    top_button_match = re.match(r"^(?:🥇|🥈|🥉|🏅)\s+(v\d+)\b", text, re.IGNORECASE)
     if re.fullmatch(r"v\d+", text, re.IGNORECASE) or top_button_match:
         vid_key = (top_button_match.group(1) if top_button_match else text).lower()
 
