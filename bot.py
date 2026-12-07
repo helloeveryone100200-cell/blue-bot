@@ -3478,26 +3478,6 @@ def _reengagement_zone():
         return timezone.utc
 
 
-def _reengagement_markup():
-    """Build campaign buttons using the live bot username and existing leaderboard."""
-    if not BOT_USERNAME:
-        raise RuntimeError("Telegram bot username is not available yet.")
-    markup = InlineKeyboardMarkup(row_width=2)
-    markup.add(
-        InlineKeyboardButton(
-            "📱 Open Blue Bot",
-            url=f"https://t.me/{BOT_USERNAME}",
-            style="primary",
-        ),
-        InlineKeyboardButton(
-            "🏆 Explore Top Videos",
-            callback_data="reengage_top_videos",
-            style="success",
-        ),
-    )
-    return markup
-
-
 def initialize_reengagement_state():
     """Baseline legacy users once so deployment does not trigger a mass first send."""
     state = settings.find_one({"_id": "reengagement_state"})
@@ -3539,7 +3519,6 @@ def send_reengagement_reminders(now=None):
             },
         ],
     }
-    markup = _reengagement_markup()
     sent = 0
     failed = 0
     for user_doc in users.find(query, {"_id": 1}).sort("_id", 1):
@@ -3548,7 +3527,6 @@ def send_reengagement_reminders(now=None):
             bot.send_message(
                 user_id,
                 REENGAGEMENT_MESSAGE,
-                reply_markup=markup,
                 disable_web_page_preview=True,
             )
         except Exception as exc:
