@@ -640,9 +640,12 @@ def get_total_videos():
     return counter["count"] if counter else 0
 
 def main_menu_keyboard(user_id=None):
-    """Persistent video-library buttons; private library is permission-gated."""
+    """Clean persistent menu with public video discovery and permission-gated private access."""
     markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
-    markup.add(KeyboardButton("Watch Videos", style="primary"))
+    markup.row(
+        KeyboardButton("Watch Videos", style="primary"),
+        KeyboardButton("Top Videos", style="success"),
+    )
     if user_id is not None and can_view_private_videos(user_id):
         markup.add(KeyboardButton("Private Videos", style="success"))
     if user_id in OWNER_IDS:
@@ -948,6 +951,55 @@ def broadcast_new_content(vid_id: str):
             except Exception:
                 pass
     threading.Thread(target=_send, daemon=True).start()
+
+# ─── TOP VIDEOS REPLY KEYBOARD ────────────────────────────────────────────────
+
+def get_top_videos_keyboard(n: int = 10):
+    """Show the most-liked public videos as selectable Reply Keyboard buttons."""
+    top = list(videos.find(
+        {"_id": {"$regex": r"^v\d+$"}, "likes": {"$gt": 0}},
+        {"_id": 1, "likes": 1, "views": 1}
+    ).sort([("likes", -1), ("views", -1), ("_id", 1)]).limit(max(1, min(n, 10))))
+    markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    medals = ["🥇", "🥈", "🥉"] + ["🏅"] * 7
+    for index in range(0, len(top), 2):
+        row = []
+        for offset, video in enumerate(top[index:index + 2], start=index):
+            video_id = str(video.get("_id", "")).lower()
+            likes = max(0, int(video.get("likes", 0) or 0))
+            row.append(KeyboardButton(
+                f"{medals[offset]} {video_id} · {likes} likes",
+                style="primary" if offset < 3 else "secondary",
+            ))
+        markup.row(*row)
+    markup.add(KeyboardButton("⬅️ Main Menu", style="primary"))
+    return top, markup
+
+
+def send_top_videos(chat_id: int):
+    top, markup = get_top_videos_keyboard(10)
+    if not top:
+        bot.send_message(
+            chat_id,
+            "<b>Top Videos</b>\n\nNo rated videos yet. Videos will appear here after receiving likes.",
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
+        return
+    medals = ["🥇", "🥈", "🥉"] + ["🏅"] * 7
+    lines = [
+        f"{medals[i]} <b>{h(video['_id'])}</b> — <b>{max(0, int(video.get('likes', 0) or 0))}</b> likes"
+        for i, video in enumerate(top)
+    ]
+    bot.send_message(
+        chat_id,
+        "<b>🏆 Top Videos</b>\n"
+        "<i>Most liked videos · Select a button below to watch</i>\n\n"
+        + "\n".join(lines),
+        parse_mode="HTML",
+        reply_markup=markup,
+    )
+
 
 # ─── TOP VIDEOS TEXT ──────────────────────────────────────────────────────────
 
@@ -2686,6 +2738,11 @@ def handle_text(message):
         send_video_library(message.chat.id, user_id, "public", 1)
         return
 
+    if text == "Top Videos":
+        users.update_one({"_id": user_id}, {"$set": {"state": "normal"}, "$unset": {"video_library_context": ""}})
+        send_top_videos(message.chat.id)
+        return
+
     if text == "Private Videos":
         if not can_view_private_videos(user_id):
             bot.send_message(message.chat.id, "You do not have permission to view private videos.")
@@ -2913,18 +2970,15 @@ def handle_text(message):
         )
         return
 
-    # ── Menu button: 🏆 Top Videos ────────────────────────────────────────────
+    # ── Legacy Top Videos menu label ──────────────────────────────────────────
     if text == "🏆 𝗧𝗼𝗽 𝗩𝗶𝗱𝗲𝗼𝘀 (Most Liked)":
-        bot.send_message(
-            message.chat.id,
-            get_top_videos_text(10),
-            parse_mode='HTML'
-        )
+        send_top_videos(message.chat.id)
         return
 
     # ── Video search (vN pattern) ─────────────────────────────────────────────
-    if re.fullmatch(r"v\d+", text, re.IGNORECASE):
-        vid_key = text.lower()
+    top_button_match = re.fullmatch(r"(?:🥇|🥈|🥉|🏅)\s+(v\d+)\s+·\s+\d+\s+likes", text, re.IGNORECASE)
+    if re.fullmatch(r"v\d+", text, re.IGNORECASE) or top_button_match:
+        vid_key = (top_button_match.group(1) if top_button_match else text).lower()
 
         vid_doc = videos.find_one({"_id": vid_key})
         if not vid_doc:
