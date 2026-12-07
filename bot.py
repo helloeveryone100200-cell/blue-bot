@@ -132,10 +132,15 @@ def remove_accepted_user(user_id: int):
     )
 
 def is_user_accepted(user_id: int) -> bool:
-    if user_id in OWNER_IDS or user_id in ADMIN_IDS:
+    """Return whether the user may post media to the private admin group."""
+    if user_id in OWNER_IDS:
         return True
-    ids = get_accepted_user_ids()
-    return user_id in ids
+    return user_id in get_accepted_user_ids()
+
+
+def can_view_private_videos(user_id: int) -> bool:
+    """View permission includes owners, configured admins, and accepted users."""
+    return user_id in OWNER_IDS or user_id in ADMIN_IDS or user_id in get_accepted_user_ids()
 
 def get_total_z_videos():
     counter = settings.find_one({"_id": "z_video_counter"})
@@ -638,7 +643,7 @@ def main_menu_keyboard(user_id=None):
     """Persistent video-library buttons; private library is permission-gated."""
     markup = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     markup.add(KeyboardButton("Watch Videos", style="primary"))
-    if user_id is not None and is_user_accepted(user_id):
+    if user_id is not None and can_view_private_videos(user_id):
         markup.add(KeyboardButton("Private Videos", style="success"))
     if user_id in OWNER_IDS:
         markup.add(KeyboardButton("⚙️ Control Panel", style="success"))
@@ -681,7 +686,7 @@ def video_library_keyboard(library: str, page: int, ids: list):
 
 
 def send_video_library(chat_id: int, user_id: int, library: str, page: int = 1):
-    if library == "private" and not is_user_accepted(user_id):
+    if library == "private" and not can_view_private_videos(user_id):
         bot.send_message(chat_id, "You do not have permission to view private videos.")
         return
     ids = get_video_library_ids(library)
@@ -2535,7 +2540,7 @@ def handle_group_z_video_search(message):
         return
 
     # Only owner + accepted users can search z-videos
-    if not is_user_accepted(user_id):
+    if not can_view_private_videos(user_id):
         bot.send_message(
             message.chat.id,
             "🔒 You do not have permission to view these videos.",
@@ -2683,7 +2688,7 @@ def handle_text(message):
         return
 
     if text == "Private Videos":
-        if not is_user_accepted(user_id):
+        if not can_view_private_videos(user_id):
             bot.send_message(message.chat.id, "You do not have permission to view private videos.")
             return
         users.update_one({"_id": user_id}, {"$set": {"state": "normal"}})
@@ -3156,7 +3161,7 @@ def cb_video_library_page(call):
     if library not in ("public", "private") or page < 1:
         bot.answer_callback_query(call.id, "Invalid page.", show_alert=True)
         return
-    if library == "private" and not is_user_accepted(user_id):
+    if library == "private" and not can_view_private_videos(user_id):
         bot.answer_callback_query(call.id, "Private video access is not enabled for your account.", show_alert=True)
         return
     bot.answer_callback_query(call.id)
@@ -3186,7 +3191,7 @@ def cb_open_library_video(call):
         return
     video_id = call.data.split(":", 1)[1].strip().lower()
     if re.fullmatch(r"z[0-9]+", video_id):
-        if not is_user_accepted(user_id):
+        if not can_view_private_videos(user_id):
             bot.answer_callback_query(call.id, "Private video access is not enabled for your account.", show_alert=True)
             return
     elif not re.fullmatch(r"v[0-9]+", video_id):
