@@ -663,8 +663,12 @@ def video_library_keyboard(library: str, page: int, ids: list):
     markup = InlineKeyboardMarkup(row_width=2)
     start = (page - 1) * VIDEO_LIBRARY_PAGE_SIZE
     page_ids = ids[start:start + VIDEO_LIBRARY_PAGE_SIZE]
-    for video_id in page_ids:
-        markup.add(InlineKeyboardButton(video_id, callback_data=f"vopen:{video_id}", style="primary"))
+    video_buttons = [
+        InlineKeyboardButton(video_id, callback_data=f"vopen:{video_id}", style="primary")
+        for video_id in page_ids
+    ]
+    if video_buttons:
+        markup.add(*video_buttons)
     total_pages = max(1, (len(ids) + VIDEO_LIBRARY_PAGE_SIZE - 1) // VIDEO_LIBRARY_PAGE_SIZE)
     nav = []
     if page > 1:
