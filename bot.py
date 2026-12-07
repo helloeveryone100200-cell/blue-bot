@@ -969,7 +969,7 @@ def get_top_videos_keyboard(n: int = 10):
             likes = max(0, int(video.get("likes", 0) or 0))
             row.append(KeyboardButton(
                 f"{medals[offset]} {video_id} · {likes} likes",
-                style="primary" if offset < 3 else "secondary",
+                style="primary",
             ))
         markup.row(*row)
     markup.add(KeyboardButton("⬅️ Main Menu", style="primary"))
