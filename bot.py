@@ -2991,9 +2991,9 @@ def handle_text(message):
 
         return
 
-    # ── Private video search (zN pattern) — owner + accepted users only ─────────
+    # ── Private video search (zN pattern) — owner, admins + accepted users ────
     if re.fullmatch(r"z\d+", text, re.IGNORECASE):
-        if not is_user_accepted(user_id):
+        if not can_view_private_videos(user_id):
             bot.send_message(
                 message.chat.id,
                 "🔒 You do not have permission to view these videos."
