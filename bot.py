@@ -872,6 +872,14 @@ def handle_broadcast_photo(message):
     content = "<b>📢 𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁</b>"
     if caption:
         content += "\n\n" + f"<blockquote>{h(caption)}</blockquote>"
+    if len(content) > 1024:
+        broadcast_targets[owner_id] = target
+        bot.send_message(
+            message.chat.id,
+            "❌ Photo caption is too long for Telegram. Please resend the photo with a shorter caption (up to 1,024 characters), or send a text message instead.",
+            reply_markup=cancel_keyboard(),
+        )
+        return
     photo_file_id = message.photo[-1].file_id
     if target == "all":
         status = bot.send_message(message.chat.id, "⏳ Sending photo broadcast. Please wait...")
