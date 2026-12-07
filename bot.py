@@ -766,6 +766,129 @@ def cancel_keyboard():
     markup.add(KeyboardButton("❌ Cancel", style="danger"))
     return markup
 
+# ─── Reliable owner broadcast delivery ────────────────────────────────────────
+def _classify_broadcast_error(exc):
+    """Classify Telegram delivery failures without exposing raw errors to users."""
+    code = getattr(exc, "error_code", None)
+    result = getattr(exc, "result_json", None) or {}
+    description = str(result.get("description") or exc).lower()
+    if code == 429 or "too many requests" in description:
+        return "rate_limited"
+    if code in (403,) or "bot was blocked" in description or "user is deactivated" in description:
+        return "blocked_or_deactivated"
+    if code == 400 and ("chat not found" in description or "user not found" in description):
+        return "invalid_or_unreachable_chat"
+    if "bot can't initiate conversation" in description or "chat_write_forbidden" in description:
+        return "private_chat_not_started_or_forbidden"
+    if code in (401,):
+        return "bot_authentication_error"
+    return "other_telegram_or_network_error"
+
+
+def _deliver_broadcast(chat_id, content, photo_file_id=None):
+    """Send once, respecting Telegram retry_after when a 429 is returned."""
+    for attempt in range(3):
+        try:
+            if photo_file_id:
+                return bot.send_photo(chat_id, photo_file_id, caption=content, parse_mode="HTML")
+            return bot.send_message(chat_id, content, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as exc:
+            if _classify_broadcast_error(exc) != "rate_limited" or attempt == 2:
+                raise
+            result = getattr(exc, "result_json", None) or {}
+            params = result.get("parameters") or {}
+            retry_after = params.get("retry_after", 2)
+            try:
+                retry_after = max(1, min(int(retry_after), 60))
+            except (TypeError, ValueError):
+                retry_after = 2
+            print(f"Broadcast rate limit for chat {chat_id}; retrying after {retry_after}s (attempt {attempt + 1}/2).")
+            time.sleep(retry_after)
+
+
+def _run_broadcast(target, content, photo_file_id=None):
+    query = {"notification_preferences.system_updates": {"$ne": False}}
+    if target == "all":
+        recipient_cursor = users.find(query, {"_id": 1})
+    else:
+        recipient_cursor = [{"_id": int(target)}]
+    stats = {
+        "total": 0, "sent": 0, "failed": 0, "blocked_or_deactivated": 0,
+        "invalid_or_unreachable_chat": 0, "private_chat_not_started_or_forbidden": 0,
+        "rate_limited": 0, "bot_authentication_error": 0, "other_telegram_or_network_error": 0,
+    }
+    try:
+        for user_doc in recipient_cursor:
+            uid = user_doc.get("_id")
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                continue
+            stats["total"] += 1
+            try:
+                _deliver_broadcast(uid, content, photo_file_id)
+                stats["sent"] += 1
+            except Exception as exc:
+                category = _classify_broadcast_error(exc)
+                stats["failed"] += 1
+                stats[category] = stats.get(category, 0) + 1
+                print(f"Broadcast delivery failed: chat_id={uid}, category={category}, error={str(exc)[:500]}")
+            # Keep a conservative pace to reduce Telegram flood limits.
+            time.sleep(0.08)
+    except Exception as exc:
+        stats["cursor_error"] = str(exc)[:500]
+        print(f"Broadcast recipient query failed: {exc}")
+    return stats
+
+
+def _broadcast_report(stats):
+    lines = [
+        "✅ Broadcast completed",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "",
+        f"✔ Sent successfully: {stats['sent']}",
+        f"✘ Failed: {stats['failed']}",
+        f"👥 Total recipients: {stats['total']}",
+        "",
+        "Failure details:",
+        f"• Blocked / deactivated: {stats['blocked_or_deactivated']}",
+        f"• Invalid / unreachable chat: {stats['invalid_or_unreachable_chat']}",
+        f"• Private chat not started / forbidden: {stats['private_chat_not_started_or_forbidden']}",
+        f"• Rate limited (after retries): {stats['rate_limited']}",
+        f"• Bot authentication: {stats['bot_authentication_error']}",
+        f"• Other errors: {stats['other_telegram_or_network_error']}",
+    ]
+    if stats.get("cursor_error"):
+        lines.extend(["", f"⚠️ Recipient database error: {stats['cursor_error']}"])
+    return "\n".join(lines)
+
+
+@bot.message_handler(func=lambda m: m.chat.type == "private" and m.from_user.id in OWNER_IDS and m.from_user.id in broadcast_targets, content_types=["photo"])
+def handle_broadcast_photo(message):
+    """Accept an owner photo with an optional caption as the pending broadcast."""
+    owner_id = message.from_user.id
+    target = broadcast_targets.pop(owner_id, None)
+    if target is None:
+        return
+    caption = (message.caption or "").strip()
+    content = "<b>📢 𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁</b>"
+    if caption:
+        content += "\n\n" + f"<blockquote>{h(caption)}</blockquote>"
+    photo_file_id = message.photo[-1].file_id
+    if target == "all":
+        status = bot.send_message(message.chat.id, "⏳ Sending photo broadcast. Please wait...")
+        stats = _run_broadcast(target, content, photo_file_id)
+        try:
+            bot.edit_message_text(_broadcast_report(stats), message.chat.id, status.message_id)
+        except Exception:
+            bot.send_message(message.chat.id, _broadcast_report(stats))
+    else:
+        try:
+            _deliver_broadcast(target, content, photo_file_id)
+            bot.send_message(message.chat.id, f"✅ Photo sent to user {target}.", reply_markup=main_menu_keyboard(owner_id))
+        except Exception as exc:
+            category = _classify_broadcast_error(exc)
+            bot.send_message(message.chat.id, f"❌ Photo failed for {target}.\nReason: {category}\nDetails: {str(exc)[:500]}", reply_markup=main_menu_keyboard(owner_id))
+
+
 def welcome_markup(user_id):
     markup = InlineKeyboardMarkup(row_width=2)
     share_url = f"https://t.me/share/url?url=https://t.me/{BOT_USERNAME}?start={user_id}"
@@ -1762,7 +1885,8 @@ def cmd_broadcast(message):
             "━━━━━━━━━━━━━━━━━━━━\n\n"
             "Usage:\n"
             "/broadcast all          → Send to all users\n"
-            "/broadcast {user_id}    → Send to one user"
+            "/broadcast {user_id}    → Send to one user\n\n"
+            "Then send text, or send a photo with an optional caption."
         )
         return
 
@@ -1774,7 +1898,7 @@ def cmd_broadcast(message):
         broadcast_targets[owner_id] = "all"
         bot.send_message(
             message.chat.id,
-            f"📨 Enter the message to send to all {total} users:\n\n"
+            f"📨 Send a text message or a photo with caption to all {total} users.\n\n"
             "Tap ❌ Cancel to stop.",
             reply_markup=cancel_keyboard()
         )
@@ -1787,7 +1911,7 @@ def cmd_broadcast(message):
         broadcast_targets[owner_id] = target_id
         bot.send_message(
             message.chat.id,
-            f"📨 Enter the message to send to user {target_id}:\n\n"
+            f"📨 Send a text message or a photo with caption to user {target_id}.\n\n"
             "Tap ❌ Cancel to stop.",
             reply_markup=cancel_keyboard()
         )
@@ -2802,69 +2926,18 @@ def handle_text(message):
     # ── Owner broadcast reply step ────────────────────────────────────────────
     if user_id in OWNER_IDS and user_id in broadcast_targets:
         target = broadcast_targets.pop(user_id)
-
+        content = "<b>📢 𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁</b>\n\n" + f"<blockquote>{h(text)}</blockquote>"
         if target == "all":
-            # ── Broadcast to every registered user ───────────────────────────
-            all_ids    = [u["_id"] for u in users.find(
-                {"notification_preferences.system_updates": {"$ne": False}},
-                {"_id": 1},
-            )]
-            sent_ok    = 0
-            sent_fail  = 0
-            status_msg = bot.send_message(
-                message.chat.id,
-                f"⏳ Sending... 0 / {len(all_ids)}"
-            )
-            for i, uid in enumerate(all_ids, 1):
-                try:
-                    bot.send_message(
-                        uid,
-                        "<b>📢 𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁</b>\n\n"
-                        + f"<blockquote>{h(text)}</blockquote>",
-                        parse_mode='HTML'
-                    )
-                    sent_ok += 1
-                except Exception:
-                    sent_fail += 1
-                # Update progress every 20 users to avoid flood
-                if i % 20 == 0:
-                    try:
-                        bot.edit_message_text(
-                            f"⏳ Sending... {i} / {len(all_ids)}",
-                            message.chat.id, status_msg.message_id
-                        )
-                    except Exception:
-                        pass
-            try:
-                bot.edit_message_text(
-                    f"✅ Broadcast completed\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"✔ Sent successfully: {sent_ok}\n"
-                    f"✘ Failed: {sent_fail}\n",
-                    message.chat.id, status_msg.message_id
-                )
-            except Exception:
-                pass
+            stats = _run_broadcast(target, content)
+            report = _broadcast_report(stats)
+            bot.send_message(message.chat.id, report, reply_markup=main_menu_keyboard(user_id))
         else:
-            # ── Broadcast to one specific user ────────────────────────────────
             try:
-                bot.send_message(
-                    target,
-                    "<b>📩 𝗢𝘄𝗻𝗲𝗿 𝗠𝗲𝘀𝘀𝗮𝗴𝗲</b>\n\n"
-                    + f"<blockquote>{h(text)}</blockquote>",
-                    parse_mode='HTML'
-                )
-                bot.send_message(
-                    message.chat.id,
-                    f"✅ Message sent to user {target}.",
-                    reply_markup=main_menu_keyboard(user_id)
-                )
-            except Exception as e:
-                bot.send_message(
-                    message.chat.id,
-                    f"❌ Failed to send: {e}",
-                    reply_markup=main_menu_keyboard(user_id)
-                )
+                _deliver_broadcast(target, content)
+                bot.send_message(message.chat.id, f"✅ Message sent to user {target}.", reply_markup=main_menu_keyboard(user_id))
+            except Exception as exc:
+                category = _classify_broadcast_error(exc)
+                bot.send_message(message.chat.id, f"❌ Failed to send to {target}.\nReason: {category}\nDetails: {str(exc)[:500]}", reply_markup=main_menu_keyboard(user_id))
         return
 
     # ── Contact state ─────────────────────────────────────────────────────────
